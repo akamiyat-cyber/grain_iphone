@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>玄米計測アプリ (JS版)</title>
+    <style>
+        body { font-family: sans-serif; text-align: center; padding: 20px; background-color: #f0f0f0; }
+        h1 { font-size: 1.2rem; margin-bottom: 10px; }
+        .controls { margin-bottom: 20px; background: white; padding: 15px; border-radius: 8px; box-shadow: 0 2px 5px rgba(0,0,0,0.1); }
+        input[type="file"] { margin-bottom: 10px; }
+        canvas { max-width: 100%; height: auto; border: 1px solid #ddd; margin-top: 10px; }
+        .status { color: #666; font-size: 0.9rem; margin-top: 5px; }
+        .result-box { margin-top: 15px; text-align: left; display: inline-block; }
+        table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+        th, td { border: 1px solid #ccc; padding: 5px; text-align: center; }
+        th { background-color: #eee; }
+        .loading { color: red; font-weight: bold; }
+    </style>
+    <script async src="https://docs.opencv.org/4.5.0/opencv.js" onload="onOpenCvReady();" type="text/javascript"></script>
+</head>
+<body>
+
+    <h1>🌾 スマホで玄米計測</h1>
+    <p class="status" id="status">OpenCVを読み込み中...<br>少々お待ちください</p>
+
+    <div class="controls">
+        <label><b>手順:</b><br>黒い背景に「玄米」と「1円玉」を<br>重ならないように置いて撮影してください。</label>
+        <br><br>
+        <input type="file" id="fileInput" accept="image/*" disabled>
+        <br>
+        <label>閾値(明るさ): <span id="threshVal">100</span></label>
+        <input type="range" id="threshRange" min="0" max="255" value="100" style="width:80%">
+    </div>
+
+    <div>
+        <canvas id="canvasOutput"></canvas>
+    </div>
+
+    <div class="result-box" id="resultArea"></div>
+
+    <script type="text/javascript">
+        let imgElement = null;
+        let inputElement = document.getElementById('fileInput');
+        let threshRange = document.getElementById('threshRange');
+        
+        // OpenCVの読み込み完了時に呼ばれる
+        function onOpenCvReady() {
+            document.getElementById('status').innerHTML = "準備完了！写真をアップしてください。";
+            document.getElementById('status').style.color = "green";
+            inputElement.disabled = false;
+        }
+
+        inputElement.addEventListener('change', (e) => {
+            let files = e.target.files;
+            if (files.length > 0) {
+                let imgUrl = URL.createObjectURL(files[0]);
+                let img = new Image();
+                img.onload = function() {
+                    processImage(img);
+                };
+                img.src = imgUrl;
+            }
+        }, false);
+
+        threshRange.addEventListener('input', (e) => {
+            document.getElementById('threshVal').innerText = e.target.value;
+            // 画像がすでに読み込まれていれば再処理したいが、今回は簡易化のため省略
+            // 本格実装時はここに再描画処理を入れる
+        });
+
+        function processImage(imgSource) {
+            document.getElementById('status').innerText = "解析中...";
+            
+            // Canvasに画像を描画してOpenCVで扱えるようにする
+            let canvas = document.getElementById('canvasOutput');
+            let ctx = canvas.getContext('2d');
+            canvas.width = imgSource.width;
+            canvas.height = imgSource.height;
+            ctx.drawImage(imgSource, 0, 0);
+
+            let src = cv.imread(canvas);
+            let dst = new cv.Mat();
+            let gray = new cv.Mat();
+            let contours = new cv.MatVector();
+            let hierarchy = new cv.Mat();
+
+            // 1. グレースケール化
+            cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY, 0);
+
+            // 2. 2値化（スライダーの値を使用）
+            let threshValue = parseInt(threshRange.value);
+            cv.threshold(gray, gray, threshValue, 255, cv.THRESH_BINARY);
+
+            // 3. 輪郭検出
+            cv.findContours(gray, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
+
+            // データの解析
+            let contourData = [];
+            for (let i = 0; i < contours.size(); ++i) {
+                let cnt = contours.get(i);
+                let area = cv.contourArea(cnt);
+                if (area > 100) { // ノイズ除去
+                    contourData.push({ id: i, area: area, cnt: cnt });
+                }
+            }
+
+            // 面積でソート（大きい順）
+            contourData.sort((a, b) => b.area - a.area);
+
+            if (contourData.length < 2) {
+                alert("物体が十分に検出されませんでした。背景を黒くするか、閾値を調整してください。");
+                src.delete(); dst.delete(); gray.delete(); contours.delete(); hierarchy.delete();
+                return;
+            }
+
+            // 一番大きい物体を「1円玉(20mm)」とみなす
+            let coin = contourData[0];
+            
+            // 1円玉の直径（ピクセル）を計算
+            let coinRect = cv.minAreaRect(coin.cnt);
+            let coinDiameterPx = Math.max(coinRect.size.width, coinRect.size.height);
+            let pixelsPerMm = coinDiameterPx / 20.0; // 1円玉は20mm
+
+            // 結果の描画準備
+            let results = [];
+            let colorRice = new cv.Scalar(0, 255, 0, 255); // 緑
+            let colorCoin = new cv.Scalar(255, 0, 0, 255); // 赤
+
+            // 1円玉を描画
+            drawRotatedRect(src, coinRect, colorCoin);
+
+            // 米粒（2番目以降）を解析
+            for (let i = 1; i < contourData.length; i++) {
+                let rice = contourData[i];
+                
+                // あまりに小さいゴミは無視
+                if (rice.area < 500) continue; 
+
+                let rect = cv.minAreaRect(rice.cnt);
+                
+                // 長さと幅を計算
+                let dim1 = rect.size.width / pixelsPerMm;
+                let dim2 = rect.size.height / pixelsPerMm;
+                let length = Math.max(dim1, dim2);
+                let width = Math.min(dim1, dim2);
+
+                results.push({ len: length, wid: width });
+
+                // 描画
+                drawRotatedRect(src, rect, colorRice);
+            }
+
+            // 画像を表示
+            cv.imshow('canvasOutput', src);
+            document.getElementById('status').innerText = `解析完了: 米粒 ${results.length}個`;
+
+            // テーブル表示
+            displayResults(results);
+
+            // メモリ解放
+            src.delete(); dst.delete(); gray.delete(); contours.delete(); hierarchy.delete();
+        }
+
+        function drawRotatedRect(mat, rect, color) {
+            let points = cv.rotatedRectPoints(rect);
+            let firstPoint = new cv.Point(points[0].x, points[0].y);
+            for (let i = 0; i < 4; i++) {
+                let p1 = new cv.Point(points[i].x, points[i].y);
+                let p2 = new cv.Point(points[(i + 1) % 4].x, points[(i + 1) % 4].y);
+                cv.line(mat, p1, p2, color, 4, cv.LINE_AA, 0);
+            }
+        }
+
+        function displayResults(data) {
+            let html = "<table><tr><th>No</th><th>長さ(mm)</th><th>幅(mm)</th></tr>";
+            let totalLen = 0, totalWid = 0;
+            
+            data.forEach((d, index) => {
+                html += `<tr><td>${index + 1}</td><td>${d.len.toFixed(2)}</td><td>${d.wid.toFixed(2)}</td></tr>`;
+                totalLen += d.len;
+                totalWid += d.wid;
+            });
+            
+            if(data.length > 0) {
+                let avgLen = totalLen / data.length;
+                let avgWid = totalWid / data.length;
+                html += `<tr style='font-weight:bold; background:#dfd'><td>平均</td><td>${avgLen.toFixed(2)}</td><td>${avgWid.toFixed(2)}</td></tr>`;
+            }
+            html += "</table>";
+            document.getElementById('resultArea').innerHTML = html;
+        }
+    </script>
+</body>
+</html>
