@@ -2,194 +2,961 @@
 <html lang="ja">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>玄米計測アプリ (JS版)</title>
-    <style>
-        body { font-family: sans-serif; text-align: center; padding: 20px; background-color: #f0f0f0; }
-        h1 { font-size: 1.2rem; margin-bottom: 10px; }
-        .controls { margin-bottom: 20px; background: white; padding: 15px; border-radius: 8px; box-shadow: 0 2px 5px rgba(0,0,0,0.1); }
-        input[type="file"] { margin-bottom: 10px; }
-        canvas { max-width: 100%; height: auto; border: 1px solid #ddd; margin-top: 10px; }
-        .status { color: #666; font-size: 0.9rem; margin-top: 5px; }
-        .result-box { margin-top: 15px; text-align: left; display: inline-block; }
-        table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
-        th, td { border: 1px solid #ccc; padding: 5px; text-align: center; }
-        th { background-color: #eee; }
-        .loading { color: red; font-weight: bold; }
-    </style>
-    <script async src="https://docs.opencv.org/4.5.0/opencv.js" onload="onOpenCvReady();" type="text/javascript"></script>
-</head>
-<body>
-
-    <h1>🌾 スマホで玄米計測</h1>
-    <p class="status" id="status">OpenCVを読み込み中...<br>少々お待ちください</p>
-
-    <div class="controls">
-        <label><b>手順:</b><br>黒い背景に「玄米」と「1円玉」を<br>重ならないように置いて撮影してください。</label>
-        <br><br>
-        <input type="file" id="fileInput" accept="image/*" disabled>
-        <br>
-        <label>閾値(明るさ): <span id="threshVal">100</span></label>
-        <input type="range" id="threshRange" min="0" max="255" value="100" style="width:80%">
-    </div>
-
-    <div>
-        <canvas id="canvasOutput"></canvas>
-    </div>
-
-    <div class="result-box" id="resultArea"></div>
-
-    <script type="text/javascript">
-        let imgElement = null;
-        let inputElement = document.getElementById('fileInput');
-        let threshRange = document.getElementById('threshRange');
-        
-        // OpenCVの読み込み完了時に呼ばれる
-        function onOpenCvReady() {
-            document.getElementById('status').innerHTML = "準備完了！写真をアップしてください。";
-            document.getElementById('status').style.color = "green";
-            inputElement.disabled = false;
-        }
-
-        inputElement.addEventListener('change', (e) => {
-            let files = e.target.files;
-            if (files.length > 0) {
-                let imgUrl = URL.createObjectURL(files[0]);
-                let img = new Image();
-                img.onload = function() {
-                    processImage(img);
-                };
-                img.src = imgUrl;
-            }
-        }, false);
-
-        threshRange.addEventListener('input', (e) => {
-            document.getElementById('threshVal').innerText = e.target.value;
-            // 画像がすでに読み込まれていれば再処理したいが、今回は簡易化のため省略
-            // 本格実装時はここに再描画処理を入れる
-        });
-
-        function processImage(imgSource) {
-            document.getElementById('status').innerText = "解析中...";
-            
-            // Canvasに画像を描画してOpenCVで扱えるようにする
-            let canvas = document.getElementById('canvasOutput');
-            let ctx = canvas.getContext('2d');
-            canvas.width = imgSource.width;
-            canvas.height = imgSource.height;
-            ctx.drawImage(imgSource, 0, 0);
-
-            let src = cv.imread(canvas);
-            let dst = new cv.Mat();
-            let gray = new cv.Mat();
-            let contours = new cv.MatVector();
-            let hierarchy = new cv.Mat();
-
-            // 1. グレースケール化
-            cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY, 0);
-
-            // 2. 2値化（スライダーの値を使用）
-            let threshValue = parseInt(threshRange.value);
-            cv.threshold(gray, gray, threshValue, 255, cv.THRESH_BINARY);
-
-            // 3. 輪郭検出
-            cv.findContours(gray, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
-
-            // データの解析
-            let contourData = [];
-            for (let i = 0; i < contours.size(); ++i) {
-                let cnt = contours.get(i);
-                let area = cv.contourArea(cnt);
-                if (area > 100) { // ノイズ除去
-                    contourData.push({ id: i, area: area, cnt: cnt });
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#0f172a">
+    <link rel="apple-touch-icon" href="icon.png">
+    
+    <title>FieldEval Pro v5.2 (Voice Input)</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://html2canvas.hertzen.com/dist/html2canvas.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;700;900&display=swap" rel="stylesheet">
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: { sans: ['Inter', 'sans-serif'] },
+                    colors: {
+                        dark: { bg: '#0f172a', surface: '#1e293b', border: '#334155' }
+                    }
                 }
             }
-
-            // 面積でソート（大きい順）
-            contourData.sort((a, b) => b.area - a.area);
-
-            if (contourData.length < 2) {
-                alert("物体が十分に検出されませんでした。背景を黒くするか、閾値を調整してください。");
-                src.delete(); dst.delete(); gray.delete(); contours.delete(); hierarchy.delete();
-                return;
-            }
-
-            // 一番大きい物体を「1円玉(20mm)」とみなす
-            let coin = contourData[0];
-            
-            // 1円玉の直径（ピクセル）を計算
-            let coinRect = cv.minAreaRect(coin.cnt);
-            let coinDiameterPx = Math.max(coinRect.size.width, coinRect.size.height);
-            let pixelsPerMm = coinDiameterPx / 20.0; // 1円玉は20mm
-
-            // 結果の描画準備
-            let results = [];
-            let colorRice = new cv.Scalar(0, 255, 0, 255); // 緑
-            let colorCoin = new cv.Scalar(255, 0, 0, 255); // 赤
-
-            // 1円玉を描画
-            drawRotatedRect(src, coinRect, colorCoin);
-
-            // 米粒（2番目以降）を解析
-            for (let i = 1; i < contourData.length; i++) {
-                let rice = contourData[i];
-                
-                // あまりに小さいゴミは無視
-                if (rice.area < 500) continue; 
-
-                let rect = cv.minAreaRect(rice.cnt);
-                
-                // 長さと幅を計算
-                let dim1 = rect.size.width / pixelsPerMm;
-                let dim2 = rect.size.height / pixelsPerMm;
-                let length = Math.max(dim1, dim2);
-                let width = Math.min(dim1, dim2);
-
-                results.push({ len: length, wid: width });
-
-                // 描画
-                drawRotatedRect(src, rect, colorRice);
-            }
-
-            // 画像を表示
-            cv.imshow('canvasOutput', src);
-            document.getElementById('status').innerText = `解析完了: 米粒 ${results.length}個`;
-
-            // テーブル表示
-            displayResults(results);
-
-            // メモリ解放
-            src.delete(); dst.delete(); gray.delete(); contours.delete(); hierarchy.delete();
-        }
-
-        function drawRotatedRect(mat, rect, color) {
-            let points = cv.rotatedRectPoints(rect);
-            let firstPoint = new cv.Point(points[0].x, points[0].y);
-            for (let i = 0; i < 4; i++) {
-                let p1 = new cv.Point(points[i].x, points[i].y);
-                let p2 = new cv.Point(points[(i + 1) % 4].x, points[(i + 1) % 4].y);
-                cv.line(mat, p1, p2, color, 4, cv.LINE_AA, 0);
-            }
-        }
-
-        function displayResults(data) {
-            let html = "<table><tr><th>No</th><th>長さ(mm)</th><th>幅(mm)</th></tr>";
-            let totalLen = 0, totalWid = 0;
-            
-            data.forEach((d, index) => {
-                html += `<tr><td>${index + 1}</td><td>${d.len.toFixed(2)}</td><td>${d.wid.toFixed(2)}</td></tr>`;
-                totalLen += d.len;
-                totalWid += d.wid;
-            });
-            
-            if(data.length > 0) {
-                let avgLen = totalLen / data.length;
-                let avgWid = totalWid / data.length;
-                html += `<tr style='font-weight:bold; background:#dfd'><td>平均</td><td>${avgLen.toFixed(2)}</td><td>${avgWid.toFixed(2)}</td></tr>`;
-            }
-            html += "</table>";
-            document.getElementById('resultArea').innerHTML = html;
         }
     </script>
+    <style>
+        body { overscroll-behavior: none; }
+        
+        #mapContainer {
+            overflow: auto;
+            width: 100%;
+            height: calc(100vh - 160px);
+            touch-action: pan-x pan-y;
+            position: relative;
+            background-color: #f3f4f6;
+        }
+        .dark #mapContainer { background-color: #0f172a; }
+
+        #fieldMap { 
+            display: flex; gap: 40px; padding: 40px;
+            align-items: flex-start;
+            transform-origin: 0 0;
+            width: max-content;
+        }
+
+        .une-block {
+            display: flex; gap: 12px;
+            background: rgba(200, 200, 200, 0.2);
+            border: 2px dashed #cbd5e1;
+            padding: 40px 10px 10px 10px;
+            border-radius: 16px; position: relative;
+        }
+        .dark .une-block { background: rgba(30, 41, 59, 0.5); border-color: #475569; }
+
+        .une-header {
+            position: absolute; top: -12px; left: 50%; transform: translateX(-50%);
+            background: #0f172a; color: white; padding: 4px 16px;
+            border-radius: 20px; font-weight: 900; font-size: 0.9rem;
+            white-space: nowrap; z-index: 5;
+        }
+        .dark .une-header { background: #3b82f6; }
+
+        .plant-cell { 
+            width: 90px; height: 100px;
+            display: flex; flex-direction: column; 
+            align-items: center; justify-content: center; 
+            border-radius: 14px; background: white; 
+            border: 2px solid #e2e8f0; 
+            transition: transform 0.1s, border-color 0.1s;
+        }
+        .dark .plant-cell { background: #1e293b; border-color: #334155; color: white; }
+        .selected { outline: 4px solid #3b82f6 !important; transform: scale(1.1); z-index: 20; box-shadow: 0 10px 25px rgba(0,0,0,0.3); }
+
+        .bar-container { display: flex; align-items: flex-end; height: 60px; gap: 2px; }
+        .bar { flex: 1; background: #3b82f6; border-radius: 2px 2px 0 0; min-width: 8px; position: relative; }
+        .bar:hover::after { content: attr(data-count); position: absolute; top: -20px; left: 0; right: 0; text-align: center; font-size: 10px; font-weight: bold; color: #3b82f6; }
+
+        .modal-enter { animation: slideUp 0.3s cubic-bezier(0.16, 1, 0.3, 1); }
+        @keyframes slideUp { from { transform: translateY(100%); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+
+        .score-btn { height: 60px; display: flex; align-items: center; justify-content: center; font-size: 1.5rem; font-weight: 900; border-radius: 12px; background: white; border: 2px solid #e2e8f0; color: #334155; }
+        .dark .score-btn { background: #0f172a; border-color: #334155; color: #cbd5e1; }
+        .score-input:checked + .score-btn { background: #2563eb; color: white; border-color: #2563eb; }
+        
+        .special-btn { font-size: 0.8rem; border-color: #fca5a5; color: #dc2626; background: #fef2f2; }
+        .score-input:checked + .special-btn { background: #dc2626; color: white; border-color: #dc2626; }
+        
+        .reset-btn { font-size: 0.8rem; border-color: #cbd5e1; color: #64748b; background: #f1f5f9; }
+        .score-input:checked + .reset-btn { background: #64748b; color: white; border-color: #64748b; }
+
+        .photo-thumb { width: 60px; height: 60px; object-fit: cover; border-radius: 8px; border: 2px solid #ccc; display: none; }
+        .photo-thumb.active { display: block; }
+
+        .tab-container {
+            display: flex; gap: 4px; overflow-x: auto; padding: 4px;
+            scrollbar-width: none;
+        }
+        .tab-container::-webkit-scrollbar { display: none; }
+        .tab-item {
+            padding: 8px 16px; border-radius: 8px 8px 0 0; 
+            font-weight: bold; font-size: 0.8rem; white-space: nowrap;
+            background: rgba(255,255,255,0.5); color: #64748b; cursor: pointer;
+            border-bottom: 2px solid transparent;
+        }
+        .dark .tab-item { background: rgba(30,41,59,0.5); color: #94a3b8; }
+        .tab-item.active {
+            background: white; color: #2563eb; border-bottom: 2px solid #2563eb;
+        }
+        .dark .tab-item.active {
+            background: #1e293b; color: #60a5fa; border-bottom: 2px solid #60a5fa;
+        }
+        
+        .gallery-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
+            gap: 10px;
+        }
+        .gallery-item {
+            aspect-ratio: 1; position: relative; border-radius: 8px; overflow: hidden; border: 1px solid #e2e8f0; cursor: pointer;
+        }
+        .gallery-item img { width: 100%; height: 100%; object-fit: cover; }
+        .gallery-caption {
+            position: absolute; bottom: 0; left: 0; right: 0;
+            background: rgba(0,0,0,0.6); color: white;
+            font-size: 0.7rem; padding: 4px; text-align: center; font-weight: bold;
+        }
+
+        /* Voice Animation */
+        .mic-listening { animation: pulse-red 1.5s infinite; background-color: #fee2e2 !important; color: #dc2626 !important; border-color: #dc2626 !important; }
+        @keyframes pulse-red { 0% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.7); } 70% { box-shadow: 0 0 0 10px rgba(220, 38, 38, 0); } 100% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0); } }
+
+        #dbLoader { position: fixed; inset: 0; background: rgba(0,0,0,0.8); z-index: 9999; display: flex; justify-content: center; items-center; color: white; font-weight: bold; flex-direction: column; gap: 10px; }
+        #dbLoader.hidden { display: none; }
+    </style>
+</head>
+<body class="bg-gray-100 text-slate-800 dark:bg-dark-bg dark:text-gray-100 transition-colors duration-300 flex flex-col h-screen overflow-hidden">
+
+<div id="dbLoader">
+    <div class="animate-spin text-4xl">⏳</div>
+    <div>Loading Database...</div>
+</div>
+
+<div class="bg-white dark:bg-dark-surface py-2 text-center border-b dark:border-dark-border z-50 shadow-sm shrink-0">
+    <h1 class="text-xl font-black tracking-tight text-slate-900 dark:text-white">FieldEval <span class="text-blue-600">Pro</span> <span class="text-[10px] text-gray-400 font-normal">v5.2</span></h1>
+</div>
+
+<div class="bg-white/90 dark:bg-dark-bg/95 backdrop-blur border-b border-gray-200 dark:border-dark-border z-40 shrink-0">
+    <div id="tabs" class="tab-container bg-gray-200 dark:bg-gray-800 border-b border-gray-300 dark:border-gray-700"></div>
+    <div class="h-1 w-full bg-gray-200 dark:bg-gray-800"><div id="progressBar" class="h-full bg-blue-600 transition-all duration-500 w-0"></div></div>
+    
+    <div class="flex justify-between items-center p-2 max-w-7xl mx-auto overflow-x-auto gap-4">
+        <div class="flex flex-col min-w-[120px]">
+            <span id="progressText" class="text-[9px] font-bold text-gray-400 uppercase tracking-widest">0% DONE</span>
+        </div>
+
+        <div class="flex items-center gap-2">
+            <input type="range" min="0.5" max="2.0" step="0.1" value="1.0" id="zoomSlider" oninput="manualZoom(this.value)" class="w-20 accent-blue-600 hidden sm:block">
+            <button onclick="openGallery()" class="p-2 rounded-lg bg-gray-100 dark:bg-dark-surface font-bold text-xs flex items-center gap-1 whitespace-nowrap text-purple-600 dark:text-purple-400"><span>🖼️</span> Gallery</button>
+            <button onclick="openStats()" class="p-2 rounded-lg bg-gray-100 dark:bg-dark-surface font-bold text-xs flex items-center gap-1 whitespace-nowrap"><span>📊</span> Stats</button>
+            <button onclick="toggleTheme()" class="p-2 rounded-full bg-gray-100 dark:bg-dark-surface">🌗</button>
+            <button onclick="openConfig()" class="p-2 rounded-lg bg-gray-100 dark:bg-dark-surface font-bold text-xs">⚙️</button>
+            <label class="p-2 rounded-lg bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200 font-bold text-xs cursor-pointer flex items-center gap-1 hover:opacity-80 transition-opacity">
+                <span>📥</span> Field Map Import
+                <input type="file" accept=".csv,.txt" class="hidden" onchange="importSystemNames(event)">
+            </label>
+            <button onclick="openShareMenu()" class="p-2 rounded-lg bg-blue-600 text-white font-bold text-xs shadow-lg flex items-center gap-1">
+                <span>📤</span> Share
+            </button>
+        </div>
+    </div>
+</div>
+
+<div id="mapContainer" class="flex-1">
+    <div id="fieldMap"></div>
+</div>
+
+<footer class="bg-gray-200 dark:bg-black py-2 text-center text-[10px] text-gray-500 dark:text-gray-600 font-bold shrink-0 z-50">
+    FieldEval Pro v5.2 (PWA/Voice Input)
+</footer>
+
+<div id="shareModal" class="hidden fixed inset-0 bg-black/80 z-[90] flex items-center justify-center p-4 backdrop-blur-sm">
+    <div class="bg-white dark:bg-dark-surface p-6 rounded-2xl w-full max-w-sm shadow-2xl text-center transform transition-all">
+        <h3 class="font-black text-xl mb-4 text-slate-900 dark:text-white">📤 Export & Share</h3>
+        <p class="text-xs text-gray-500 mb-6 font-bold">Choose a format to share or save.</p>
+        <div class="space-y-3">
+            <button onclick="shareCSV()" class="w-full bg-green-500 hover:bg-green-600 text-white py-3 rounded-xl font-bold flex items-center justify-center gap-3 transition-colors shadow-lg">
+                <span class="text-xl">📊</span><div class="text-left"><div class="text-sm leading-none">Excel / CSV</div><div class="text-[10px] opacity-80 font-normal">Current Field Data</div></div>
+            </button>
+            <button onclick="exportPhotoZip()" class="w-full bg-orange-500 hover:bg-orange-600 text-white py-3 rounded-xl font-bold flex items-center justify-center gap-3 transition-colors shadow-lg">
+                <span class="text-xl">📷</span><div class="text-left"><div class="text-sm leading-none">Photos (ZIP)</div><div class="text-[10px] opacity-80 font-normal">Images & List CSV</div></div>
+            </button>
+            <div class="grid grid-cols-2 gap-3">
+                <button onclick="backupData('current')" class="bg-blue-500 hover:bg-blue-600 text-white py-3 rounded-xl font-bold flex flex-col items-center justify-center gap-1 transition-colors shadow-lg">
+                    <span class="text-xl">📦</span><div class="text-[10px] leading-tight">JSON<br>(Current)</div>
+                </button>
+                <button onclick="backupData('all')" class="bg-slate-500 hover:bg-slate-600 text-white py-3 rounded-xl font-bold flex flex-col items-center justify-center gap-1 transition-colors shadow-lg">
+                    <span class="text-xl">🗃️</span><div class="text-[10px] leading-tight">JSON<br>(All Data)</div>
+                </button>
+            </div>
+            <button onclick="exportMapImage()" class="w-full bg-indigo-500 hover:bg-indigo-600 text-white py-3 rounded-xl font-bold flex items-center justify-center gap-3 transition-colors shadow-lg">
+                <span class="text-xl">🖼️</span><div class="text-left"><div class="text-sm leading-none">Map Image</div><div class="text-[10px] opacity-80 font-normal">Save as PNG</div></div>
+            </button>
+        </div>
+        <button onclick="document.getElementById('shareModal').classList.add('hidden')" class="mt-6 py-2 px-6 rounded-full bg-gray-100 dark:bg-gray-800 text-gray-400 font-bold text-xs hover:bg-gray-200">Cancel</button>
+    </div>
+</div>
+
+<div id="galleryModal" class="hidden fixed inset-0 bg-black/80 z-[75] flex flex-col p-4 backdrop-blur-sm">
+    <div class="bg-white dark:bg-dark-surface rounded-2xl shadow-2xl flex-1 max-w-4xl mx-auto w-full flex flex-col overflow-hidden">
+        <div class="p-4 border-b dark:border-dark-border flex justify-between items-center bg-gray-50 dark:bg-gray-900">
+            <h3 class="font-black text-xl">🖼️ Photo Gallery</h3>
+            <button onclick="document.getElementById('galleryModal').classList.add('hidden')" class="text-2xl font-bold text-gray-400">×</button>
+        </div>
+        <div id="galleryContent" class="flex-1 overflow-y-auto p-4 gallery-grid content-start bg-gray-100 dark:bg-black/40"></div>
+    </div>
+</div>
+
+<div id="statsModal" class="hidden fixed inset-0 bg-black/80 z-[70] flex flex-col p-4 backdrop-blur-sm">
+    <div class="bg-white dark:bg-dark-surface rounded-2xl shadow-2xl flex-1 max-w-2xl mx-auto w-full flex flex-col overflow-hidden">
+        <div class="p-4 border-b dark:border-dark-border flex justify-between items-center">
+            <h3 class="font-black text-xl">📊 System Analysis</h3>
+            <button onclick="document.getElementById('statsModal').classList.add('hidden')" class="text-2xl font-bold text-gray-400">×</button>
+        </div>
+        <div id="statsContent" class="flex-1 overflow-y-auto p-4 space-y-6"></div>
+    </div>
+</div>
+
+<div id="configModal" class="hidden fixed inset-0 bg-black/80 z-[80] flex items-center justify-center p-4 backdrop-blur-sm">
+    <div class="bg-white dark:bg-dark-surface p-6 rounded-2xl w-full max-w-sm shadow-2xl max-h-[90vh] overflow-y-auto">
+        <div class="flex justify-between items-center mb-4">
+            <h3 class="font-black text-2xl">Settings</h3>
+            <button onclick="document.getElementById('configModal').classList.add('hidden')" class="text-gray-400 font-bold text-xl">×</button>
+        </div>
+        <div class="space-y-4 font-bold text-sm">
+            <div class="bg-slate-100 dark:bg-slate-800 p-3 rounded-xl border border-slate-200 dark:border-slate-700">
+                <label class="text-xs text-slate-500 font-bold block mb-2">Data Restoration</label>
+                <div class="grid grid-cols-1 gap-2">
+                    <label class="bg-white dark:bg-slate-700 py-3 rounded-lg border border-slate-300 dark:border-slate-600 text-xs shadow-sm hover:bg-slate-50 text-center cursor-pointer block font-bold text-slate-600 dark:text-slate-300">
+                        ♻️ Restore / Import (JSON)
+                        <input type="file" accept=".json" class="hidden" onchange="restoreData(event)">
+                    </label>
+                </div>
+            </div>
+            <div class="bg-purple-50 dark:bg-purple-900/20 p-3 rounded-xl border border-purple-100 dark:border-purple-800">
+                <label class="text-xs text-purple-600 font-bold block mb-2">📊 Compare Mode</label>
+                <select id="cfg_compareTarget" class="w-full bg-white dark:bg-black/20 p-2 rounded-lg text-xs font-bold border border-purple-200 dark:border-purple-800"><option value="">(None)</option></select>
+            </div>
+            <div><label class="text-xs text-gray-500">Field Name</label><input type="text" id="cfg_fieldName" class="w-full bg-gray-100 dark:bg-black/20 p-2 rounded-lg font-bold border border-gray-300 dark:border-gray-600"></div>
+            <div class="grid grid-cols-2 gap-4">
+                <div class="col-span-2"><label class="text-xs text-gray-500">Survey Date</label><input type="date" id="meta_date" class="w-full bg-gray-100 dark:bg-black/20 p-2 rounded-lg font-bold"></div>
+                <div class="col-span-2"><label class="text-xs text-gray-500">Surveyor</label><input type="text" id="meta_surveyor" class="w-full bg-gray-100 dark:bg-black/20 p-2 rounded-lg font-bold"></div>
+                <div class="col-span-2"><label class="text-xs text-gray-500">Crop Name</label><input type="text" id="meta_crop" class="w-full bg-gray-100 dark:bg-black/20 p-2 rounded-lg font-bold"></div>
+            </div>
+            <div class="bg-blue-50 dark:bg-blue-900/20 p-3 rounded-xl border border-blue-100 dark:border-blue-800">
+                <label class="text-xs text-blue-500 font-bold block mb-2">Field Location</label>
+                <div class="flex gap-2"><button onclick="setCurrentLocation()" class="bg-blue-600 text-white px-3 py-2 rounded-lg text-xs font-bold">📍 Get GPS</button><a id="mapsLink" href="#" target="_blank" class="hidden text-blue-600 text-xs font-bold underline flex items-center">Open Maps ↗</a></div>
+                <input type="hidden" id="meta_lat"><input type="hidden" id="meta_lon"><p id="locationStatus" class="text-[10px] text-gray-400 mt-1">Not set</p>
+            </div>
+            <label class="flex justify-between items-center p-3 bg-gray-50 dark:bg-black/20 rounded-xl"><span>📍 Record GPS per plant</span><input type="checkbox" id="cfg_useGPS" class="w-6 h-6 accent-blue-600"></label>
+            <div class="grid grid-cols-2 gap-4 border-t pt-4 dark:border-gray-700">
+                <div><label class="text-gray-400 text-xs">Rows</label><input type="number" id="cfg_rows" class="w-full bg-gray-100 dark:bg-black/20 p-2 rounded-lg text-center font-black"></div>
+                <div><label class="text-gray-400 text-xs">Lines</label><input type="number" id="cfg_lines" class="w-full bg-gray-100 dark:bg-black/20 p-2 rounded-lg text-center font-black"></div>
+                <div><label class="text-gray-400 text-xs">Plants</label><input type="number" id="cfg_plants" class="w-full bg-gray-100 dark:bg-black/20 p-2 rounded-lg text-center font-black"></div>
+                <div><label class="text-gray-400 text-xs">Max Score</label><input type="number" id="cfg_maxScore" class="w-full bg-gray-100 dark:bg-black/20 p-2 rounded-lg text-center font-black"></div>
+            </div>
+            <div class="pt-4 border-t dark:border-dark-border space-y-2">
+                <button onclick="resetFieldData()" class="w-full py-2 text-orange-500 font-bold hover:bg-orange-50 dark:hover:bg-orange-900/20 rounded-lg transition-colors text-xs">⚠️ Reset Data Only</button>
+                <button onclick="deleteCurrentField()" class="w-full py-2 text-red-500 font-bold hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors text-xs">🗑️ Delete This Field</button>
+            </div>
+        </div>
+        <div class="mt-6 flex gap-3"><button onclick="saveFieldConfig()" class="flex-1 bg-blue-600 text-white py-4 rounded-xl font-bold">Save & Close</button></div>
+    </div>
+</div>
+
+<div id="inputModal" class="fixed inset-0 z-[100] hidden flex flex-col justify-end sm:justify-center items-center bg-black/60 backdrop-blur-sm">
+    <div class="absolute inset-0" onclick="closeModal()"></div>
+    <div class="modal-enter relative w-full sm:w-[400px] bg-white dark:bg-dark-surface sm:rounded-3xl rounded-t-3xl p-6 shadow-2xl border-t border-white/20">
+        <div class="flex justify-between items-start mb-2">
+            <div class="w-full mr-4">
+                <h2 id="currentIdLabel" class="text-4xl font-black text-blue-600 dark:text-blue-400 leading-none">--</h2>
+                <div class="mt-2 flex items-center gap-2">
+                    <input type="text" id="currentSystemInput" class="w-full bg-transparent border-b border-gray-300 dark:border-gray-600 font-bold text-gray-700 dark:text-gray-300 focus:outline-none focus:border-blue-500" placeholder="System Name">
+                    <input type="color" id="currentSystemColor" class="w-8 h-8 rounded cursor-pointer border-0 p-0" title="Change Color">
+                </div>
+            </div>
+            <button id="micBtn" onclick="toggleVoice()" class="w-12 h-12 shrink-0 rounded-full bg-gray-100 dark:bg-gray-800 border-2 border-transparent flex items-center justify-center font-bold text-2xl mr-2 transition-all">🎤</button>
+            <button onclick="closeModal()" class="w-10 h-10 shrink-0 rounded-full bg-gray-100 dark:bg-gray-800 flex items-center justify-center font-bold text-xl">×</button>
+        </div>
+        
+        <div id="voiceFeedback" class="h-6 text-center text-xs font-bold text-blue-500 dark:text-blue-400 mb-1 opacity-0 transition-opacity">Listening...</div>
+
+        <div id="compareInfo" class="hidden mb-4 bg-purple-50 dark:bg-purple-900/20 p-3 rounded-xl border border-purple-100 dark:border-purple-800 flex items-start gap-3">
+            <div class="text-xl">📊</div>
+            <div class="flex-1">
+                <div class="flex justify-between items-baseline"><span class="text-[10px] font-bold text-purple-600 dark:text-purple-300 uppercase tracking-wider">Previous Data</span><span id="compareDate" class="text-[10px] text-gray-400"></span></div>
+                <div class="flex items-baseline gap-2 mt-1"><span id="compareScore" class="text-2xl font-black text-gray-800 dark:text-white"></span><span id="compareComment" class="text-xs text-gray-500 italic truncate max-w-[150px]"></span></div>
+            </div>
+        </div>
+        <div id="scoreGrid" class="grid grid-cols-3 gap-3 mb-6 max-h-[30vh] overflow-y-auto"></div>
+        <div class="relative mb-6 flex gap-2 items-start">
+            <textarea id="comment" class="flex-1 p-4 bg-gray-100 dark:bg-black/30 rounded-2xl h-20 text-sm font-bold resize-none outline-none focus:ring-2 ring-blue-500" placeholder="Comment..."></textarea>
+            <div class="flex flex-col gap-1">
+                <label class="w-12 h-9 rounded-lg flex items-center justify-center text-gray-400 bg-gray-100 dark:bg-black/30 hover:text-blue-500 cursor-pointer text-lg" title="Camera">
+                  📷<input type="file" id="photoInputCam" accept="image/*" capture="environment" class="hidden" onchange="handlePhotoSelect(event)">
+             </label>
+             <label class="w-12 h-9 rounded-lg flex items-center justify-center text-gray-400 bg-gray-100 dark:bg-black/30 hover:text-green-500 cursor-pointer text-lg" title="File">
+                   📂<input type="file" id="photoInputFile" accept="image/*" class="hidden" onchange="handlePhotoSelect(event)">
+                </label>
+                <button id="deletePhotoBtn" onclick="removePhoto()" class="hidden w-12 h-8 rounded-lg items-center justify-center text-red-500 bg-red-100 hover:bg-red-200 text-xs font-bold">DEL</button>
+            </div>
+            <img id="photoPreview" class="photo-thumb absolute right-16 top-0 bg-white" alt="preview">
+        </div>
+        <div class="flex gap-3">
+            <button onclick="moveWithoutSave(-1)" class="flex-1 bg-gray-200 dark:bg-gray-700 text-gray-600 dark:text-gray-200 py-4 rounded-2xl font-black text-sm active:scale-95 transition-transform"><span class="block text-xs opacity-50 font-normal">NO SAVE</span>< BACK</button>
+            <button onclick="saveAndMove(1)" class="flex-[2] bg-blue-600 text-white py-4 rounded-2xl font-black text-xl shadow-xl active:scale-95 transition-transform">SAVE & NEXT ></button>
+        </div>
+    </div>
+</div>
+
+<script>
+    // --- IndexedDB Wrapper ---
+    const DB_NAME = 'FieldEvalDB';
+    const DB_VERSION = 1;
+    let db = null;
+
+    function initDB() {
+        return new Promise((resolve, reject) => {
+            const req = indexedDB.open(DB_NAME, DB_VERSION);
+            req.onupgradeneeded = (e) => {
+                const _db = e.target.result;
+                if (!_db.objectStoreNames.contains('state')) _db.createObjectStore('state');
+            };
+            req.onsuccess = (e) => { db = e.target.result; resolve(db); };
+            req.onerror = (e) => reject(e);
+        });
+    }
+    function dbGet(store, key) {
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction([store], 'readonly');
+            const req = tx.objectStore(store).get(key);
+            req.onsuccess = () => resolve(req.result);
+            req.onerror = () => reject(req.error);
+        });
+    }
+    function dbPut(store, key, value) {
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction([store], 'readwrite');
+            const req = tx.objectStore(store).put(value, key);
+            req.onsuccess = () => resolve();
+            req.onerror = () => reject(req.error);
+        });
+    }
+
+    if ('serviceWorker' in navigator) {
+        window.addEventListener('load', () => { navigator.serviceWorker.register('./sw.js').catch(err => console.log('SW fail', err)); });
+    }
+
+    // --- App Logic ---
+    let state = {
+        currentField: 'Field 1', gpsEnabled: false, theme: 'light', systemColors: {}, compareTarget: null,
+        fields: { 'Field 1': { config: {rows:4, lines:2, plants:5, maxScore:5}, data: {}, systems: {}, meta: { date: '', surveyor: '', crop: '', lat: null, lon: null } } }
+    };
+    let currentScale = 1;
+    let tempPhotoData = null;
+    let recognition = null;
+    let isListening = false;
+
+    window.onload = async () => {
+        try {
+            await initDB();
+            const savedState = await dbGet('state', 'latest');
+            if (savedState) state = savedState;
+            else {
+                const local = localStorage.getItem('field_eval_v4');
+                if (local) { state = JSON.parse(local); await dbPut('state', 'latest', state); }
+            }
+        } catch(e) { console.error("DB Error", e); } 
+        finally { document.getElementById('dbLoader').classList.add('hidden'); }
+        
+        if(!state.fields[state.currentField].meta) {
+            Object.keys(state.fields).forEach(k => { if(!state.fields[k].meta) state.fields[k].meta = { date: '', surveyor: '', crop: '', lat: null, lon: null }; });
+        }
+        applyTheme(state.theme); updateSelector(); renderMap(); updateProgress(); initZoom(); initVoice();
+    };
+
+    async function saveState() {
+        try { await dbPut('state', 'latest', state); updateProgress(); } catch(e) { console.error("Save failed", e); }
+    }
+
+    // --- Voice Recognition Logic ---
+    function initVoice() {
+        if (!('webkitSpeechRecognition' in window) && !('SpeechRecognition' in window)) {
+            document.getElementById('micBtn').style.display = 'none';
+            return;
+        }
+        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+        recognition = new SpeechRecognition();
+        recognition.lang = 'ja-JP';
+        recognition.continuous = true;
+        recognition.interimResults = false;
+
+        recognition.onstart = () => {
+            isListening = true;
+            const btn = document.getElementById('micBtn');
+            btn.classList.add('mic-listening');
+            showFeedback("Listening...");
+        };
+        recognition.onend = () => {
+            if(isListening && !document.getElementById('inputModal').classList.contains('hidden')) {
+                recognition.start(); // Auto-restart if modal open
+            } else {
+                isListening = false;
+                document.getElementById('micBtn').classList.remove('mic-listening');
+                showFeedback("");
+            }
+        };
+        recognition.onresult = (event) => {
+            const last = event.results.length - 1;
+            const transcript = event.results[last][0].transcript.trim();
+            showFeedback(`Heard: "${transcript}"`);
+            processVoiceCommand(transcript);
+        };
+        recognition.onerror = (e) => {
+            console.error(e.error);
+            showFeedback("Error");
+            isListening = false;
+            document.getElementById('micBtn').classList.remove('mic-listening');
+        };
+    }
+
+    function toggleVoice() {
+        if (!recognition) return;
+        if (isListening) {
+            isListening = false;
+            recognition.stop();
+        } else {
+            recognition.start();
+        }
+    }
+
+    function showFeedback(msg) {
+        const el = document.getElementById('voiceFeedback');
+        el.innerText = msg;
+        el.style.opacity = msg ? 1 : 0;
+    }
+
+    function processVoiceCommand(cmd) {
+        // Normalize
+        let text = cmd.replace(/[０-９]/g, s => String.fromCharCode(s.charCodeAt(0) - 0xFEE0))
+                      .replace('一', '1').replace('二', '2').replace('三', '3').replace('四', '4').replace('五', '5')
+                      .replace('点', '.').replace('半', '.5');
+
+        // Commands
+        if (text.match(/次|つぎ|保存|OK|オッケー|はい/i)) { saveAndMove(1); return; }
+        if (text.match(/戻|もど|前|バック/)) { moveWithoutSave(-1); return; }
+        if (text.match(/リセット|なし|クリア/)) { clickRadio('RESET'); saveAndMove(1); return; }
+        if (text.match(/欠|けっかぶ|ダメ|バツ/)) { clickRadio('欠株'); saveAndMove(1); return; }
+        if (text.match(/不能|見え|不明/)) { clickRadio('評価不能'); saveAndMove(1); return; }
+
+        // Number extraction (Integers and Decimals)
+        const match = text.match(/(\d+(\.\d+)?)/);
+        if (match) {
+            const val = parseFloat(match[0]);
+            clickRadio(val);
+        }
+    }
+
+    function clickRadio(val) {
+        // Try exact match
+        let radio = document.querySelector(`input[name="score"][value="${val}"]`);
+        // If not found, try finding integer match if val is integer (e.g. "1.0" -> "1")
+        if (!radio && val % 1 === 0) {
+            radio = document.querySelector(`input[name="score"][value="${parseInt(val)}"]`);
+        }
+        if (radio) {
+            radio.checked = true;
+            // Visual feedback
+            const label = document.querySelector(`label[for="${radio.id}"]`);
+            if(label) {
+                label.style.transform = "scale(1.2)";
+                setTimeout(() => label.style.transform = "scale(1)", 200);
+            }
+        }
+    }
+
+    // --- Standard Logic ---
+    function initZoom() {
+        const container = document.getElementById('mapContainer');
+        let initialDistance = 0; let initialScale = 1;
+        container.addEventListener('touchstart', (e) => {
+            if (e.touches.length === 2) { e.preventDefault(); initialDistance = getDistance(e.touches[0], e.touches[1]); initialScale = currentScale; }
+        }, { passive: false });
+        container.addEventListener('touchmove', (e) => {
+            if (e.touches.length === 2) { e.preventDefault(); const dist = getDistance(e.touches[0], e.touches[1]); setZoom(initialScale * (dist/initialDistance)); }
+        }, { passive: false });
+        container.addEventListener('wheel', (e) => {
+            if(e.shiftKey || e.ctrlKey) { e.preventDefault(); setZoom(currentScale + (e.deltaY * -0.001)); }
+        }, { passive: false });
+    }
+    function getDistance(t1, t2) { return Math.hypot(t2.pageX - t1.pageX, t2.pageY - t1.pageY); }
+    function setZoom(scale) {
+        currentScale = Math.min(Math.max(scale, 0.5), 3.0);
+        document.getElementById('fieldMap').style.transform = `scale(${currentScale})`;
+        document.getElementById('zoomSlider').value = currentScale;
+    }
+    function manualZoom(val) { setZoom(parseFloat(val)); }
+
+    function getSystemColor(name) {
+        if(!name) return 'black';
+        if(state.systemColors && state.systemColors[name]) return state.systemColors[name];
+        let hash = 0;
+        for (let i = 0; i < name.length; i++) hash = name.charCodeAt(i) + ((hash << 5) - hash);
+        const h = Math.abs(hash % 360);
+        return `hsl(${h}, 70%, 40%)`; 
+    }
+    function rgbToHex(color) { return color.startsWith('#') ? color : '#000000'; }
+
+    function renderMap() {
+        const field = state.fields[state.currentField];
+        const { rows, lines, plants, maxScore } = field.config;
+        const container = document.getElementById('fieldMap');
+        container.innerHTML = '';
+        for (let r = 1; r <= rows; r++) {
+            const uneBlock = document.createElement('div');
+            uneBlock.className = 'une-block';
+            uneBlock.innerHTML = `<div class="une-header">R-${r}</div>`;
+            for (let l = 1; l <= lines; l++) {
+                const col = document.createElement('div');
+                col.className = 'flex flex-col gap-3 min-w-[90px]';
+                col.innerHTML = `<div class="text-center text-[10px] font-bold text-gray-400 uppercase">L${l}</div>`;
+                for (let p = 1; p <= plants; p++) {
+                    const id = `${r}-${l}-${p}`;
+                    const d = field.data[id];
+                    const sys = field.systems[id] || '';
+                    const val = d ? d.score : null;
+                    const hasPhoto = d && d.photo;
+                    const div = document.createElement('div');
+                    div.id = `cell-${id}`;
+                    div.className = 'plant-cell relative overflow-hidden group cursor-pointer';
+                    if (val !== null && val !== 'RESET') div.style.backgroundColor = getHeatmapColor(val, maxScore);
+                    const sysColor = state.theme === 'dark' && !state.systemColors[sys] ? '#cbd5e1' : getSystemColor(sys);
+                    div.innerHTML = `
+                        <span class="absolute top-1 left-2 text-lg font-black opacity-80 text-black">#${p}</span>
+                        ${hasPhoto ? '<span class="absolute top-1 right-1 text-xs">📷</span>' : ''}
+                        <div class="w-full text-center px-1 text-[18px] font-black leading-tight mt-3 break-words overflow-hidden max-h-[50px]" style="color:${sysColor}">${sys}</div>
+                        <span class="text-2xl font-black leading-none mt-1 text-gray-800 dark:text-gray-100">${val === '評価不能' ? 'N/A' : (val === '欠株' ? '×' : (val ?? ''))}</span>
+                    `;
+                    div.onclick = () => openScoring(id);
+                    col.appendChild(div);
+                }
+                uneBlock.appendChild(col);
+            }
+            container.appendChild(uneBlock);
+        }
+    }
+
+    function getHeatmapColor(val, max) {
+        if (val === '評価不能') return state.theme==='dark' ? '#374151' : '#f3f4f6';
+        if (val === '欠株') return state.theme==='dark' ? '#7f1d1d' : '#fee2e2';
+        if (!val) return '';
+        const r = parseFloat(val) / max;
+        const l = state.theme === 'dark' ? 20 + (r * 40) : 95 - (r * 50);
+        return `hsl(142, 70%, ${l}%)`;
+    }
+
+    function openScoring(id) {
+        if(window.currentId) document.getElementById(`cell-${window.currentId}`)?.classList.remove('selected');
+        window.currentId = id;
+        document.getElementById(`cell-${id}`).classList.add('selected');
+        
+        const f = state.fields[state.currentField];
+        const d = f.data[id] || { score: null, comment: '' };
+        const sysName = f.systems[id] || '';
+
+        document.getElementById('inputModal').classList.remove('hidden');
+        document.getElementById('currentIdLabel').innerText = id;
+        document.getElementById('currentSystemInput').value = sysName;
+        document.getElementById('currentSystemColor').value = rgbToHex(getSystemColor(sysName));
+        document.getElementById('comment').value = d.comment || '';
+        
+        // Voice: Restart recognition if it was active
+        if(isListening && recognition) {
+             recognition.stop(); // restart to clear buffer
+             // onend will trigger restart
+        }
+
+        const compDiv = document.getElementById('compareInfo');
+        if (state.compareTarget && state.fields[state.compareTarget]) {
+            const compF = state.fields[state.compareTarget];
+            const compD = compF.data[id];
+            if (compD) {
+                compDiv.classList.remove('hidden');
+                document.getElementById('compareScore').innerText = compD.score;
+                document.getElementById('compareComment').innerText = compD.comment || '';
+                document.getElementById('compareDate').innerText = `${state.compareTarget} (${compF.meta.date || 'No Date'})`;
+            } else compDiv.classList.add('hidden'); 
+        } else compDiv.classList.add('hidden');
+
+        tempPhotoData = d.photo || null;
+        updatePhotoPreview();
+
+        const grid = document.getElementById('scoreGrid');
+        grid.innerHTML = '';
+        for (let s = 0; s <= f.config.maxScore; s += 0.5) {
+             grid.innerHTML += `<div><input type="radio" name="score" id="s${s}" value="${s}" class="score-input hidden" ${d.score==s?'checked':''}><label for="s${s}" class="score-btn cursor-pointer">${s}</label></div>`;
+        }
+        ['RESET', '欠株', '評価不能'].forEach((opt, i) => {
+            const label = opt === 'RESET' ? 'RESET<br>(未評価)' : opt;
+            const cls = opt === 'RESET' ? 'reset-btn' : 'special-btn';
+            grid.innerHTML += `<div class="col-span-1"><input type="radio" name="score" id="sp_${i}" value="${opt}" class="score-input hidden" ${d.score===opt?'checked':''}><label for="sp_${i}" class="score-btn ${cls} cursor-pointer text-xs">${label}</label></div>`;
+        });
+    }
+
+    function handlePhotoSelect(e) {
+        const file = e.target.files[0];
+        if (!file) return;
+        const r = new FileReader();
+        r.onload = function(ev) {
+            const img = new Image();
+            img.onload = function() {
+                const c = document.createElement('canvas');
+                const scale = 800 / img.width;
+                c.width = 800; c.height = img.height * scale;
+                c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+                tempPhotoData = c.toDataURL('image/jpeg', 0.8);
+                updatePhotoPreview();
+            };
+            img.src = ev.target.result;
+        };
+        r.readAsDataURL(file);
+    }
+    function removePhoto() { 
+        if(confirm('Delete photo?')) { 
+            tempPhotoData = null; 
+            if(document.getElementById('photoInputCam')) document.getElementById('photoInputCam').value = '';
+            if(document.getElementById('photoInputFile')) document.getElementById('photoInputFile').value = '';
+            updatePhotoPreview(); 
+        } 
+    }
+    function updatePhotoPreview() {
+        const img = document.getElementById('photoPreview');
+        const btn = document.getElementById('deletePhotoBtn');
+        if (tempPhotoData) { img.src = tempPhotoData; img.classList.add('active'); btn.classList.remove('hidden'); btn.classList.add('flex'); }
+        else { img.src = ''; img.classList.remove('active'); btn.classList.add('hidden'); btn.classList.remove('flex'); }
+    }
+
+    async function saveAndMove(dir) {
+        const input = document.querySelector('input[name="score"]:checked');
+        if(!input) { alert("Please select a score or RESET."); return; }
+        const newSys = document.getElementById('currentSystemInput').value;
+        const newCol = document.getElementById('currentSystemColor').value;
+        state.fields[state.currentField].systems[window.currentId] = newSys;
+        state.systemColors[newSys] = newCol;
+
+        if (input.value === 'RESET') {
+            delete state.fields[state.currentField].data[window.currentId];
+            await saveState(); renderMap(); commit(null, dir, false); return;
+        }
+        const d = { score: input.value, comment: document.getElementById('comment').value, photo: tempPhotoData, timestamp: new Date().toISOString() };
+        if (state.gpsEnabled && navigator.geolocation) {
+             navigator.geolocation.getCurrentPosition(
+                 async (p) => { d.lat = p.coords.latitude; d.lon = p.coords.longitude; await commit(d, dir, true); },
+                 async () => { await commit(d, dir, true); }, { enableHighAccuracy: true, timeout: 2000 }
+             );
+        } else await commit(d, dir, true);
+    }
+    function moveWithoutSave(dir) { commit(null, dir, false); }
+    async function commit(obj, dir, save) {
+        if(save && obj) { state.fields[state.currentField].data[window.currentId] = obj; await saveState(); renderMap(); }
+        const cur = document.getElementById(`cell-${window.currentId}`);
+        const next = findNeighbor(cur, dir);
+        if(next) { cur.scrollIntoView({behavior:'smooth', block:'center'}); setTimeout(() => openScoring(next.id.replace('cell-', '')), 50); }
+        else { closeModal(); if(dir===1) alert("End of field."); }
+    }
+    function findNeighbor(cell, dir) {
+        const all = Array.from(document.querySelectorAll('.plant-cell'));
+        const idx = all.indexOf(cell);
+        return all[idx + dir] || null;
+    }
+    function closeModal() {
+        document.getElementById('inputModal').classList.add('hidden');
+        if(window.currentId) document.getElementById(`cell-${window.currentId}`)?.classList.remove('selected');
+        window.currentId = null;
+        if(isListening) { isListening=false; recognition.stop(); }
+    }
+
+    function openConfig() {
+        const f = state.fields[state.currentField];
+        const c = f.config; const m = f.meta || {};
+        ['rows','lines','plants','maxScore'].forEach(k => document.getElementById(`cfg_${k}`).value = c[k]);
+        document.getElementById('cfg_useGPS').checked = state.gpsEnabled;
+        document.getElementById('cfg_fieldName').value = state.currentField;
+        const sel = document.getElementById('cfg_compareTarget');
+        sel.innerHTML = '<option value="">(None)</option>';
+        Object.keys(state.fields).forEach(fname => {
+            if (fname !== state.currentField) {
+                const opt = document.createElement('option'); opt.value = fname;
+                opt.innerText = `${fname} (${state.fields[fname].meta?.date || 'No Date'})`;
+                if (state.compareTarget === fname) opt.selected = true;
+                sel.appendChild(opt);
+            }
+        });
+        document.getElementById('meta_date').value = m.date || '';
+        document.getElementById('meta_surveyor').value = m.surveyor || '';
+        document.getElementById('meta_crop').value = m.crop || '';
+        const locStat = document.getElementById('locationStatus');
+        if(m.lat && m.lon) { locStat.innerText = `Saved: ${m.lat.toFixed(5)}, ${m.lon.toFixed(5)}`; document.getElementById('mapsLink').classList.remove('hidden'); }
+        else { locStat.innerText = "Not set"; document.getElementById('mapsLink').classList.add('hidden'); }
+        document.getElementById('configModal').classList.remove('hidden');
+    }
+
+    function setCurrentLocation() {
+        if(!navigator.geolocation) return alert("Geolocation is not supported.");
+        navigator.geolocation.getCurrentPosition(pos => {
+            const f = state.fields[state.currentField]; if(!f.meta) f.meta = {};
+            f.meta.lat = pos.coords.latitude; f.meta.lon = pos.coords.longitude;
+            openConfig(); alert("Location saved!");
+        });
+    }
+
+    async function saveFieldConfig() {
+        state.gpsEnabled = document.getElementById('cfg_useGPS').checked;
+        state.compareTarget = document.getElementById('cfg_compareTarget').value || null;
+        const oldName = state.currentField;
+        const newName = document.getElementById('cfg_fieldName').value.trim();
+        if(newName && newName !== oldName) {
+            if(state.fields[newName]) return alert("Field name already exists.");
+            state.fields[newName] = state.fields[oldName]; delete state.fields[oldName];
+            state.currentField = newName; if(state.compareTarget===oldName) state.compareTarget=newName;
+        }
+        const f = state.fields[state.currentField];
+        ['rows','lines','plants','maxScore'].forEach(k => f.config[k] = parseFloat(document.getElementById(`cfg_${k}`).value));
+        if(!f.meta) f.meta = {};
+        f.meta.date = document.getElementById('meta_date').value;
+        f.meta.surveyor = document.getElementById('meta_surveyor').value;
+        f.meta.crop = document.getElementById('meta_crop').value;
+        await saveState(); document.getElementById('configModal').classList.add('hidden');
+        updateSelector(); renderMap();
+    }
+    
+    async function resetFieldData() {
+        if(!state.fields[state.currentField]) return;
+        if(confirm(`⚠️ Clear all DATA for ${state.currentField}?`)) {
+            state.fields[state.currentField].data = {};
+            await saveState(); renderMap(); updateProgress();
+            document.getElementById('configModal').classList.add('hidden');
+        }
+    }
+    async function deleteCurrentField() {
+        if(Object.keys(state.fields).length <= 1) return alert("Cannot delete last field.");
+        if(confirm(`Delete field "${state.currentField}"?`)) {
+            delete state.fields[state.currentField]; state.currentField = Object.keys(state.fields)[0];
+            await saveState(); updateSelector(); renderMap(); updateProgress(); document.getElementById('configModal').classList.add('hidden');
+        }
+    }
+    async function updateSelector() {
+        const tabs = document.getElementById('tabs'); tabs.innerHTML = '';
+        Object.keys(state.fields).forEach(name => {
+            const div = document.createElement('div'); div.className = `tab-item ${name === state.currentField ? 'active' : ''}`;
+            div.innerText = name; div.onclick = async () => { state.currentField = name; await saveState(); updateSelector(); renderMap(); updateProgress(); };
+            tabs.appendChild(div);
+        });
+        const addBtn = document.createElement('div'); addBtn.className = 'tab-item text-blue-500'; addBtn.innerText = '+';
+        addBtn.onclick = async () => {
+            const n = prompt("New Field Name:");
+            if(n && !state.fields[n]) {
+                state.fields[n] = { config: {rows:4, lines:2, plants:5, maxScore:5}, data:{}, systems:{}, meta:{date:'',surveyor:'',crop:''} };
+                state.currentField = n; await saveState(); updateSelector(); renderMap(); updateProgress();
+            }
+        };
+        tabs.appendChild(addBtn);
+    }
+    async function importSystemNames(e) {
+        const file = e.target.files[0]; if(!file) return;
+        const r = new FileReader();
+        r.onload = async (ev) => {
+            const lines = ev.target.result.split(/\r\n|\n/);
+            let count = 0; let maxR=0, maxL=0, maxP=0;
+            lines.forEach(l => {
+                const parts = l.split(',');
+                if(parts.length >= 2) {
+                    const id = parts[0].trim(); const name = parts[1].trim();
+                    if(id && name) {
+                        state.fields[state.currentField].systems[id] = name; count++;
+                        const nums = id.split('-').map(Number);
+                        if(nums.length === 3) { if(nums[0]>maxR)maxR=nums[0]; if(nums[1]>maxL)maxL=nums[1]; if(nums[2]>maxP)maxP=nums[2]; }
+                    }
+                }
+            });
+            if(count > 0 && maxR > 0) {
+                const c = state.fields[state.currentField].config;
+                c.rows = maxR; c.lines = Math.max(c.lines, maxL); c.plants = Math.max(c.plants, maxP);
+                alert(`Imported ${count} systems.`);
+            }
+            await saveState(); renderMap(); e.target.value = '';
+        };
+        r.readAsText(file);
+    }
+    
+    function openShareMenu() { document.getElementById('shareModal').classList.remove('hidden'); }
+    async function backupData(mode) {
+        let data, fileName;
+        if (mode === 'current') {
+            const fname = state.currentField;
+            data = { type: 'field_eval_single', name: fname, content: state.fields[fname], exportedAt: new Date().toISOString() };
+            fileName = `FieldEval_${fname}_${new Date().toISOString().slice(0,10)}.json`;
+        } else {
+            data = state; fileName = `FieldEval_FULL_BACKUP_${new Date().toISOString().slice(0,10)}.json`;
+        }
+        const json = JSON.stringify(data, null, 2);
+        const file = new File([json], fileName, {type: 'application/json'});
+        if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
+            try { await navigator.share({ title: 'FieldEval Backup', files: [file] }); document.getElementById('shareModal').classList.add('hidden'); return; } catch (err) {}
+        }
+        const url = URL.createObjectURL(file); const a = document.createElement('a'); a.href = url; a.download = fileName; a.click(); URL.revokeObjectURL(url);
+        document.getElementById('shareModal').classList.add('hidden');
+    }
+    function restoreData(e) {
+        const file = e.target.files[0]; if(!file) return;
+        const r = new FileReader();
+        r.onload = async (ev) => {
+            try {
+                const parsed = JSON.parse(ev.target.result);
+                if (parsed.type === 'field_eval_single' && parsed.content) {
+                    const fname = parsed.name;
+                    if(state.fields[fname] && !confirm(`Overwrite field "${fname}"?`)) { e.target.value = ''; return; }
+                    state.fields[fname] = parsed.content; state.currentField = fname;
+                    await saveState(); alert(`Imported "${fname}"!`); location.reload(); return;
+                }
+                if (parsed.fields && parsed.currentField) {
+                    if(!confirm("⚠️ CAUTION: Restore FULL BACKUP?")) { e.target.value = ''; return; }
+                    state = parsed; await saveState(); alert("Restore successful!"); location.reload(); return;
+                }
+            } catch(err) { alert("Invalid JSON"); }
+        };
+        r.readAsText(file);
+    }
+    function exportMapImage() {
+        document.getElementById('shareModal').classList.add('hidden');
+        const element = document.getElementById('fieldMap');
+        const originalTransform = element.style.transform;
+        element.style.transform = 'scale(1)';
+        html2canvas(element, { backgroundColor: state.theme === 'dark' ? '#0f172a' : '#f3f4f6' }).then(canvas => {
+            element.style.transform = originalTransform; 
+            const link = document.createElement('a'); link.download = `Map_${state.currentField}.png`; link.href = canvas.toDataURL(); link.click();
+        });
+    }
+    function shareCSV() {
+        const fn = state.currentField; const f = state.fields[fn]; const m = f.meta || {};
+        let csv = `# Field: ${fn}\n# Date: ${m.date}\n# Surveyor: ${m.surveyor}\n# Crop: ${m.crop}\n# Location: ${m.lat},${m.lon}\n`;
+        csv += "Field,ID,System,Score,Comment,Lat,Lon,Time,HasPhoto\n";
+        for(const id in f.data) {
+            const d = f.data[id]; const hasP = d.photo ? 'Yes' : 'No';
+            csv += `${fn},${id},${f.systems[id]||''},${d.score},"${d.comment}",${d.lat||''},${d.lon||''},${d.timestamp||''},${hasP}\n`;
+        }
+        const blob = new Blob([new Uint8Array([0xEF, 0xBB, 0xBF]), csv], {type:'text/csv'});
+        const file = new File([blob], `${fn}_${new Date().toISOString().slice(0,10)}.csv`, {type: 'text/csv'});
+        if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
+            navigator.share({ title: `FieldEval Data`, files: [file] }).catch(console.error);
+        } else {
+            const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = file.name; a.click(); alert("Downloaded.");
+        }
+        document.getElementById('shareModal').classList.add('hidden');
+    }
+    async function exportPhotoZip() {
+        document.getElementById('shareModal').classList.add('hidden');
+        const zip = new JSZip(); const fName = state.currentField; const fData = state.fields[fName].data;
+        const fMeta = state.fields[fName].meta || {}; const fSystems = state.fields[fName].systems || {};
+        const dateStr = fMeta.date ? fMeta.date.replace(/-/g, '') : new Date().toISOString().slice(0,10).replace(/-/g, '');
+        let count = 0; let csvContent = "Filename,Field,ID,System,Score,Comment,Date\n";
+        const imgFolder = zip.folder("photos");
+        for (const id in fData) {
+            const item = fData[id];
+            if (item.photo) {
+                const base64Data = item.photo.split(',')[1];
+                const safeFName = fName.replace(/[\\/:*?"<>|]/g, "_");
+                const fileName = `${dateStr}_${safeFName}_${id}.jpg`;
+                imgFolder.file(fileName, base64Data, {base64: true});
+                const sysName = fSystems[id] || ''; const comment = (item.comment || '').replace(/"/g, '""');
+                csvContent += `${fileName},"${fName}","${id}","${sysName}","${item.score}","${comment}","${dateStr}"\n`;
+                count++;
+            }
+        }
+        if (count === 0) { alert("No photos found in this field."); return; }
+        zip.file("photo_list.csv", "\uFEFF" + csvContent);
+        zip.generateAsync({type:"blob"}).then(function(content) {
+            const zipName = `Photos_${fName}_${dateStr}.zip`;
+            const a = document.createElement("a"); a.href = URL.createObjectURL(content); a.download = zipName; a.click(); URL.revokeObjectURL(a.href);
+        });
+    }
+
+    function openGallery() {
+        const fName = state.currentField; const fData = state.fields[fName].data; const fSystems = state.fields[fName].systems || {};
+        const container = document.getElementById('galleryContent'); container.innerHTML = '';
+        let hasPhoto = false;
+        for (const id in fData) {
+            const item = fData[id];
+            if (item.photo) {
+                hasPhoto = true; const sysName = fSystems[id] || '';
+                const div = document.createElement('div'); div.className = 'gallery-item group';
+                div.innerHTML = `<img src="${item.photo}" loading="lazy"><div class="gallery-caption"><div class="text-[10px] text-yellow-300">${id}</div><div class="truncate">${sysName}</div><div class="text-xs text-white">Score: ${item.score}</div></div>`;
+                div.onclick = () => {
+                    document.getElementById('galleryModal').classList.add('hidden');
+                    const cell = document.getElementById(`cell-${id}`);
+                    if(cell) { cell.scrollIntoView({behavior:'smooth', block:'center'}); setTimeout(() => openScoring(id), 300); }
+                };
+                container.appendChild(div);
+            }
+        }
+        if (!hasPhoto) container.innerHTML = '<div class="col-span-full text-center py-10 text-gray-500 font-bold">No photos in this field.</div>';
+        document.getElementById('galleryModal').classList.remove('hidden');
+    }
+
+    function openStats() {
+        const f = state.fields[state.currentField]; const container = document.getElementById('statsContent'); container.innerHTML = '';
+        const systemStats = {}; const allSystems = new Set(Object.values(f.systems));
+        allSystems.forEach(sys => {
+            if(!sys) return; systemStats[sys] = { counts: {}, total: 0, sum: 0 };
+            for(let i=1; i<=f.config.maxScore; i++) systemStats[sys].counts[i] = 0;
+            systemStats[sys].counts['N/A'] = 0; systemStats[sys].counts['Miss'] = 0;
+        });
+        for(const id in f.data) {
+            const sys = f.systems[id]; const score = f.data[id].score;
+            if(sys && systemStats[sys]) {
+                if(score === '評価不能') systemStats[sys].counts['N/A']++;
+                else if(score === '欠株') systemStats[sys].counts['Miss']++;
+                else {
+                    const num = parseFloat(score);
+                    if(!isNaN(num)) {
+                        const key = Math.round(num);
+                        if(systemStats[sys].counts[key] !== undefined) systemStats[sys].counts[key]++;
+                        systemStats[sys].total++; systemStats[sys].sum += num;
+                    }
+                }
+            }
+        }
+        if(Object.keys(systemStats).length === 0) container.innerHTML = '<div class="text-center text-gray-500 py-10">No data.</div>';
+        else {
+            Object.keys(systemStats).sort().forEach(sys => {
+                const stat = systemStats[sys]; const avg = stat.total > 0 ? (stat.sum / stat.total).toFixed(1) : '-';
+                let barsHtml = ''; let maxCount = 0; Object.values(stat.counts).forEach(c => maxCount = Math.max(maxCount, c));
+                for(let i=1; i<=f.config.maxScore; i++) {
+                    const count = stat.counts[i] || 0; const height = maxCount > 0 ? (count / maxCount) * 100 : 0;
+                    barsHtml += `<div class="flex flex-col items-center flex-1"><div class="bar-container w-full items-end justify-center"><div class="bar w-full" style="height: ${height}%" data-count="${count}"></div></div><span class="text-[9px] mt-1 font-bold text-gray-400">${i}</span></div>`;
+                }
+                container.innerHTML += `<div class="bg-gray-50 dark:bg-black/20 p-4 rounded-xl"><div class="flex justify-between items-baseline mb-2"><h4 class="font-bold text-lg" style="color:${getSystemColor(sys)}">${sys}</h4><span class="text-xs font-bold text-gray-500">Avg: ${avg} (n=${stat.total})</span></div><div class="flex gap-2 h-16 items-end px-2">${barsHtml}</div></div>`;
+            });
+        }
+        document.getElementById('statsModal').classList.remove('hidden');
+    }
+    function toggleTheme() { state.theme = state.theme === 'light' ? 'dark' : 'light'; applyTheme(state.theme); saveState(); renderMap(); }
+    function applyTheme(t) { if(t === 'dark') document.documentElement.classList.add('dark'); else document.documentElement.classList.remove('dark'); }
+    function updateProgress() {
+        const f = state.fields[state.currentField]; const total = f.config.rows * f.config.lines * f.config.plants;
+        const done = Object.keys(f.data).length; const pct = Math.round((done / total) * 100);
+        document.getElementById('progressBar').style.width = `${pct}%`; document.getElementById('progressText').innerText = `${pct}% DONE`;
+    }
+</script>
 </body>
 </html>
