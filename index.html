@@ -623,6 +623,7 @@
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/fullcalendar@6.1.8/index.global.min.js"></script>
+<script src="src/logic.js"></script>
 
 <script>
 // --- Service Worker & Config ---
@@ -640,19 +641,8 @@ db.version(1).stores({
     farmers: "++id, name" 
 });
 
-// --- Constants for Default Settings ---
-const DEFAULT_SETTINGS = { 
-    p_dur: 4, md_dur: 8, pi_check_off: 6, hd_das: 119, pi_off: 25, f3d_off: 21, hv_off: 28,
-    p_start_off: 25, md_start_off: 80 
-};
-
-// Conversion Rates (Base: ha)
-const CONVERSION_RATES = {
-    ha: 1,
-    a: 0.01,
-    bigha: 0.1335,
-    decimal: 0.004047
-};
+// --- Shared scheduling logic (src/logic.js) ---
+const { DEFAULT_SETTINGS, CONVERSION_RATES, addDays, formatDateISO, computeScheduleDates } = F3DLogic;
 
 // --- Translations ---
 const TRANSLATIONS = {
@@ -1116,44 +1106,7 @@ function openGoogleMaps() {
 }
 
 function getBengaliDate(gregorianDateStr, forceBengali = false) {
-    if(!gregorianDateStr) return "";
-    const date = new Date(gregorianDateStr);
-    
-    let daysInMonth = [31, 31, 31, 31, 31, 31, 30, 30, 30, 30, 30, 30];
-    
-    const year = date.getFullYear();
-    const isLeap = (year % 4 === 0 && year % 100 !== 0) || (year % 400 === 0);
-    if(isLeap) daysInMonth[10] = 31; 
-
-    let startOfBoishakh = new Date(year, 3, 14);
-    if(date < startOfBoishakh) {
-        startOfBoishakh = new Date(year - 1, 3, 14);
-        const prevYear = year - 1;
-        const isPrevLeap = (prevYear % 4 === 0 && prevYear % 100 !== 0) || (prevYear % 400 === 0);
-        if(isPrevLeap) daysInMonth[10] = 31;
-    }
-    
-    const diffTime = date - startOfBoishakh;
-    let dayOfYear = Math.floor(diffTime / (1000 * 60 * 60 * 24));
-    
-    let currentMonth = 0;
-    while(dayOfYear >= daysInMonth[currentMonth] && currentMonth < 11) {
-        dayOfYear -= daysInMonth[currentMonth];
-        currentMonth++;
-    }
-    
-    const benDay = dayOfYear + 1;
-    const bengaliMonthsEn = ["Boishakh", "Joishtho", "Ashar", "Srabon", "Bhadro", "Ashshin", "Kartik", "Ogrohayon", "Poush", "Magh", "Falgun", "Chaitra"];
-    const bengaliMonthsBn = ["বৈশাখ", "জ্যৈষ্ঠ", "আষাঢ়", "শ্রাবণ", "ভাদ্র", "আশ্বিন", "কার্তিক", "অগ্রহায়ণ", "পৌষ", "মাঘ", "ফাল্গুন", "চৈত্র"];
-
-    if (currentLang === 'bn' || forceBengali) {
-        const benMonth = bengaliMonthsBn[currentMonth];
-        const benDayStr = benDay.toString().replace(/\d/g, d => "০১২৩৪৫৬７８৯"[d]);
-        return `${benDayStr} ${benMonth}`;
-    } else {
-        const benMonth = bengaliMonthsEn[currentMonth];
-        return `${benDay} ${benMonth}`;
-    }
+    return F3DLogic.getBengaliDate(gregorianDateStr, currentLang, forceBengali);
 }
 
 function showLoading() { document.getElementById('loading-overlay').style.display = 'flex'; }
@@ -1169,68 +1122,15 @@ function recalculate(triggerId) {
         else el.classList.remove('manual-highlight');
     });
     if(!f.autoDates) f.autoDates = {};
-    const setV = (id, date) => { 
-        if(!isNaN(date)) { 
-            const dateStr = formatDateISO(date);
-            f.autoDates[id] = dateStr;
-            if (!f.manualKeys.includes(id)) { 
-                const el = document.getElementById('date_'+id); 
-                el.value = dateStr; 
-                f.dates[id] = dateStr; 
-            }
-        } 
-    };
-    if (!document.getElementById('date_sowing').value) {
-        if (document.getElementById('date_heading').value) setV('sowing', addDays(new Date(document.getElementById('date_heading').value), -parseInt(f.settings.hd_das)));
-        else if (document.getElementById('date_tp').value) setV('sowing', addDays(new Date(document.getElementById('date_tp').value), -40));
-        else if (document.getElementById('date_md_start').value) setV('sowing', addDays(new Date(document.getElementById('date_md_start').value), -parseInt(f.settings.md_start_off)));
-    }
-    const sowingStr = document.getElementById('date_sowing').value;
-    const sowing = sowingStr ? new Date(sowingStr) : null;
-    if (sowing) {
-        setV('tp', addDays(sowing, 40));
-        setV('md_start', addDays(sowing, parseInt(f.settings.md_start_off)));
-        setV('heading', addDays(sowing, f.settings.hd_das));
-    }
-    const tpStr = document.getElementById('date_tp').value;
-    if (tpStr) {
-        setV('p_start', addDays(new Date(tpStr), parseInt(f.settings.p_start_off)));
-        const pStartStr = document.getElementById('date_p_start').value;
-        if(pStartStr) setV('p_end', addDays(new Date(pStartStr), f.settings.p_dur));
-    }
-    const mdStartStr = document.getElementById('date_md_start').value;
-    if (mdStartStr) {
-        const mdStart = new Date(mdStartStr);
-        setV('md_end', addDays(mdStart, f.settings.md_dur));
-        setV('pi_check_start', addDays(mdStart, f.settings.pi_check_off || 6));
-    }
-    const hdStr = document.getElementById('date_heading').value;
-    if (hdStr) {
-        const hd = new Date(hdStr);
-        const piOff = parseInt(f.settings.pi_off);
-        const f3dOff = parseInt(f.settings.f3d_off);
-        if (f.use_yp && document.getElementById('date_yp').value) setV('pi_flood_start', new Date(document.getElementById('date_yp').value));
-        else setV('pi_flood_start', addDays(hd, -piOff));
-        const piStartStr = document.getElementById('date_pi_flood_start').value;
-        if(piStartStr) setV('pi_flood_end', addDays(new Date(piStartStr), (piOff - f3dOff)));
-        const piEndStr = document.getElementById('date_pi_flood_end').value;
-        if (piEndStr) setV('f3d1', new Date(piEndStr));
-        else setV('f3d1', addDays(hd, -f3dOff));
-        for(let i=2; i<=6; i++) {
-            const prevStr = document.getElementById(`date_f3d${i-1}`).value;
-            if(prevStr) setV(`f3d${i}`, addDays(new Date(prevStr), 7));
+    const cascade = computeScheduleDates(f.dates, f.manualKeys, f.settings, f.use_yp);
+    f.dates = cascade.dates;
+    f.autoDates = Object.assign({}, f.autoDates, cascade.autoDates);
+    dateKeys.forEach(k => {
+        if (!f.manualKeys.includes(k.id) && f.dates[k.id] !== undefined) {
+            document.getElementById('date_' + k.id).value = f.dates[k.id];
         }
-        const f3d6Str = document.getElementById('date_f3d6').value;
-        if(f3d6Str) {
-            setV('f3d_end', addDays(new Date(f3d6Str), 7));
-            const f3dEndStr = document.getElementById('date_f3d_end').value;
-            if(f3dEndStr) setV('last_irr', addDays(new Date(f3dEndStr), 1));
-        }
-        setV('harvest', addDays(hd, f.settings.hv_off));
-    }
-    const sVal = document.getElementById('date_sowing').value;
-    const tVal = document.getElementById('date_tp').value;
-    const allowOthers = sVal && tVal;
+    });
+    const allowOthers = f.dates['sowing'] && f.dates['tp'];
     dateKeys.forEach(k => {
         const benSpan = document.getElementById('ben_date_' + k.id);
         if(benSpan) benSpan.innerText = f.dates[k.id] ? getBengaliDate(f.dates[k.id]) : "";
@@ -1263,10 +1163,6 @@ function recalculate(triggerId) {
     saveToLocal(); 
     refreshViews();
     renderNav(); // Update badges when dates change
-}
-
-function formatDateISO(d) {
-    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 }
 
 function refreshViews() {
@@ -1353,7 +1249,6 @@ function refreshViews() {
     });
 }
 
-function addDays(d, n) { const res = new Date(d); res.setDate(res.getDate() + parseInt(n)); return res; }
 function resetSetting(id, defaultVal) { document.getElementById(id).value = defaultVal; recalculate('all'); }
 
 function handleDateClick(info) {
